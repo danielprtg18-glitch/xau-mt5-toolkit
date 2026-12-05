@@ -7,3 +7,7 @@ __pycache__/
 .venv/
 .pytest_cache/
 .mypy_cache/
+# 20-year Kaggle CSVs are shipped gzipped; keep the raw files out of git
+data/xauusd_m5_20y.csv
+data/xauusd_m10_20y.csv
+data/xauusd_m15_20y.csv

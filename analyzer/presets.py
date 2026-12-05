@@ -20,13 +20,16 @@ DATA = os.path.join(ROOT, 'data')
 REPORTS = os.path.join(ROOT, 'reports')
 
 PRESETS = {
-    # pullback entries in the London session on M10: highest PF on this dataset
-    'PRECISION': dict(mode='pullback', tp_mult=0.3, sl_mult=2.0, be_mult=0.0,
+    # pullback entries in the London session on M10: best full-month PF of the
+    # pullback family on the corrected engine. NOTE: does NOT survive the
+    # 20-year Kaggle validation (PF 0.71, see reports/longterm.md).
+    'PRECISION': dict(mode='pullback', tp_mult=0.3, sl_mult=2.5, be_mult=0.0,
                       rsi_buy=45.0, session_start=8, session_end=13,
                       atr_min=1.0, atr_max=100.0, avoid_news=True),
-    # same logic on M15, wider session: most stable win rate across train/test
-    'EDGE': dict(mode='pullback', tp_mult=0.3, sl_mult=2.0, be_mult=0.0,
-                 rsi_buy=45.0, session_start=7, session_end=21,
+    # RSI-fade in the London/NY overlap on M10: highest trade count of anything
+    # profitable on the study month. Also fails the 20-year validation (PF 0.80).
+    'EDGE': dict(mode='fade_rsi', tp_mult=0.3, sl_mult=2.0, be_mult=0.0,
+                 rsi_buy=45.0, session_start=13, session_end=17,
                  atr_min=1.0, atr_max=100.0, avoid_news=True),
 }
 
@@ -45,15 +48,11 @@ def export(trades, path):
 
 def main():
     for name, cfg in PRESETS.items():
-        tf = 'M15' if name == 'EDGE' else 'M10'
+        tf = 'M10'
         bars = load_csv(os.path.join(DATA, f'gcf_{tf.lower()}.csv'))
         inds = compute_indicators(bars)
-        # 5-min exit resolution is only valid for M10 (bucket close at +10min);
-        # for M15 the coarse SL-first fallback avoids lookahead bias.
-        bars5 = m5idx = None
-        if tf == 'M10':
-            bars5 = load_csv(os.path.join(DATA, 'gcf_m5.csv'))
-            m5idx = {b['dt']: k for k, b in enumerate(bars5)}
+        bars5 = load_csv(os.path.join(DATA, 'gcf_m5.csv'))
+        m5idx = {b['dt']: k for k, b in enumerate(bars5)}
         split = next(i for i, b in enumerate(bars) if b['dt'] >= SPLIT)
         tr = run_backtest(bars, cfg, inds, bars5, m5idx, end_idx=split)
         te = run_backtest(bars, cfg, inds, bars5, m5idx, start_idx=split)

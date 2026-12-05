@@ -39,7 +39,7 @@ input double          InpAtrMax         = 100.0;         // ATR band high (USD)
 
 input group "=== XauPulse: exits ==="
 input double          InpTpMult         = 0.3;           // TP = tp_mult * ATR
-input double          InpSlMult         = 2.0;           // SL = sl_mult * ATR
+input double          InpSlMult         = 2.5;           // SL = sl_mult * ATR (PRECISION preset)
 input double          InpBeMult         = 0.0;           // Break-even after be_mult*ATR in favor (0 = off; tested: hurts)
 input double          InpBeBuffer       = 0.30;          // BE stop distance above entry (price units)
 

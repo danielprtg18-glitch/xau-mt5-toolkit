@@ -98,11 +98,16 @@ def atr_series(bars, period=14):
 
 
 def m30_ema(bars, period):
-    """EMA(period) of M30 closes evaluated at each M10 close (matches iMA on M30 from an M10 chart)."""
-    out = []
+    """EMA(period) of M30 closes evaluated at each M10 close (matches iMA on M30
+    from an M10 chart). O(n): the M30-close sequence at bar i is the sequence at
+    i-3 plus close i, so e[i] = close_i*k + e[i-3]*(1-k)."""
+    k = 2.0 / (period + 1)
+    out = [0.0] * len(bars)
     for i, b in enumerate(bars):
-        seq = [bars[j]['c'] for j in range(2, i + 1, 3)] + [b['c']]
-        out.append(ema_series(seq, period)[-1])
+        if i < 3:
+            out[i] = b['c']
+        else:
+            out[i] = b['c'] * k + out[i - 3] * (1 - k)
     return out
 
 
@@ -199,6 +204,7 @@ def run_backtest(bars, cfg, inds=None, bars5=None, m5idx=None, start_idx=0, end_
     end = len(bars) if end_idx is None else end_idx
     warmup = 220
     labels = [b['dt'] for b in bars]
+    m5_labels = sorted(m5idx.keys()) if bars5 is not None else None
     trades = []
     i = max(start_idx, warmup)
     while i < end:
@@ -239,18 +245,21 @@ def run_backtest(bars, cfg, inds=None, bars5=None, m5idx=None, start_idx=0, end_
             else:
                 i += 1
             continue
-        # 5-min resolution: entry executes at the close of the last 5m bar of this M10 bucket
+        # 5-min resolution: entry executes at the close of the M10 bucket;
+        # exit scan starts at the first 5m bar after the bucket ends
+        # (robust to ragged buckets from odd 5m timestamps in old feeds)
         t_label = bars[i]['dt']
-        t_last = t_label + datetime.timedelta(minutes=5)
-        if t_last not in m5idx:
-            t_last = t_label
-        exit_px, reason, j = _exit_scan(bars5, m5idx[t_last] + 1, d, entry, tp, sl, a, cfg)
+        j0 = bisect_left(m5_labels, t_label + datetime.timedelta(minutes=10))
+        if j0 >= len(m5_labels):
+            i += 1
+            continue
+        exit_px, reason, j = _exit_scan(bars5, m5idx[m5_labels[j0]], d, entry, tp, sl, a, cfg)
         if exit_px is not None:
             exit_dt = bars5[j]['dt']
             trades.append({'dt': exit_dt, 'dir': 'LONG' if d > 0 else 'SHORT',
                            'entry': entry, 'exit': exit_px, 'reason': reason,
                            'pnl': d * (exit_px - entry) * DOLLARS_PER_LOT,
-                           'bars_held': j - m5idx[t_last] - 1, 'atr': a, 'mode': cfg['mode']})
+                           'bars_held': j - m5idx[m5_labels[j0]], 'atr': a, 'mode': cfg['mode']})
             i = bisect_left(labels, exit_dt, i + 1, end)
         else:
             i += 1
@@ -332,6 +341,7 @@ def main():
     inds = compute_indicators(bars)
     bars5 = load_csv(args.m5) if args.m5 else None
     m5idx = {b['dt']: k for k, b in enumerate(bars5)} if bars5 else None
+    m5_labels_base = sorted(m5idx.keys()) if m5idx else None
     split = next(i for i, b in enumerate(bars) if b['dt'] >= datetime.datetime(2026, 11, 20, tzinfo=UTC))
 
     print('=== Sweep on TRAIN window (Nov 5-19) ===')
@@ -408,10 +418,11 @@ def main():
             sl = entry - d * 3.0 * a
             ex = None
             if bars5 is not None:
-                t_last = b['dt'] + datetime.timedelta(minutes=5)
-                if t_last not in m5idx:
-                    t_last = b['dt']
-                j = m5idx[t_last] + 1
+                j0 = bisect_left(m5_labels_base, b['dt'] + datetime.timedelta(minutes=10))
+                if j0 >= len(m5_labels_base):
+                    i += 1
+                    continue
+                j = m5idx[m5_labels_base[j0]]
                 while j < len(bars5):
                     bb = bars5[j]
                     hit_sl = (bb['l'] <= sl) if d > 0 else (bb['h'] >= sl)
