@@ -1,0 +1,188 @@
+//+------------------------------------------------------------------+
+//|                                                  XauPulsePanel.mq5 |
+//|   On-chart status panel for the XauPulse system (XAUUSD M10/M15). |
+//|   Shows the live UTC hour and session state, the M30 EMA trend    |
+//|   (with partial-bucket update, same as the EA), RSI(14), ATR(14), |
+//|   spread and whether a news window is active.                     |
+//|                                                                   |
+//|   Copyright 2026 danielprtg18-glitch. MIT License.                |
+//+------------------------------------------------------------------+
+#property copyright "2026 danielprtg18-glitch"
+#property version   "1.00"
+#property strict
+#property indicator_chart_window
+#property indicator_plots 0
+
+input int    InpSessionStartUtc = 8;      // Session start (UTC hour)
+input int    InpSessionEndUtc   = 13;     // Session end (UTC hour)
+input double InpServerUtcOffsetHours = 0.0; // Server = UTC + this
+input string InpNewsWindows = "2026-12-09 18:30-21:00;2026-12-10 13:00-14:30"; // UTC, ';' separated
+input color  InpColorUp   = clrLimeGreen;
+input color  InpColorDn   = clrOrangeRed;
+input color  InpColorFlat = clrGray;
+
+int      g_hEmaFast = INVALID_HANDLE, g_hEmaSlow = INVALID_HANDLE;
+int      g_hRsi = INVALID_HANDLE, g_hAtr = INVALID_HANDLE;
+datetime g_lastBarTime = 0;
+
+struct NewsWin { datetime start, end; };
+NewsWin g_news[];
+
+//+------------------------------------------------------------------+
+void ParseNewsWindows()
+{
+   ArrayResize(g_news, 0);
+   string parts[];
+   int n = StringSplit(InpNewsWindows, ';', parts);
+   for(int i = 0; i < n; i++)
+   {
+      string p = parts[i];
+      StringTrimLeft(p);
+      StringTrimRight(p);
+      if(StringLen(p) < 25)
+         continue;
+      datetime s = StringToTime(StringSubstr(p, 0, 16));
+      datetime e = StringToTime(StringSubstr(p, 17, 16));
+      if(s <= 0 || e <= 0 || e <= s)
+         continue;
+      int offSec = (int)MathRound(InpServerUtcOffsetHours * 3600.0);
+      int m = ArrayResize(g_news, ArraySize(g_news) + 1) - 1;
+      g_news[m].start = s - offSec;
+      g_news[m].end   = e - offSec;
+   }
+}
+
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   g_hEmaFast = iMA(_Symbol, PERIOD_M30, 21, 0, MODE_EMA, PRICE_CLOSE);
+   g_hEmaSlow = iMA(_Symbol, PERIOD_M30, 55, 0, MODE_EMA, PRICE_CLOSE);
+   g_hRsi     = iRSI(_Symbol, PERIOD_M10, 14, PRICE_CLOSE);
+   g_hAtr     = iATR(_Symbol, PERIOD_M10, 14);
+   if(g_hEmaFast == INVALID_HANDLE || g_hEmaSlow == INVALID_HANDLE ||
+      g_hRsi == INVALID_HANDLE || g_hAtr == INVALID_HANDLE)
+      return INIT_FAILED;
+   ParseNewsWindows();
+   string prefix = "XP_";
+   string rows[] = {"title", "trend", "rsi", "atr", "session", "news", "spread"};
+   for(int i = 0; i < ArraySize(rows); i++)
+   {
+      if(ObjectFind(0, prefix + rows[i]) < 0)
+         ObjectCreate(0, prefix + rows[i], OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, prefix + rows[i], OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, prefix + rows[i], OBJPROP_XDISTANCE, 12);
+      ObjectSetInteger(0, prefix + rows[i], OBJPROP_YDISTANCE, 24 + i * 20);
+      ObjectSetInteger(0, prefix + rows[i], OBJPROP_FONTSIZE, 9);
+      ObjectSetString(0, prefix + rows[i], OBJPROP_FONT, "Consolas");
+      ObjectSetInteger(0, prefix + rows[i], OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, prefix + rows[i], OBJPROP_HIDDEN, true);
+   }
+   return INIT_SUCCEEDED;
+}
+
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+{
+   string prefix = "XP_";
+   string rows[] = {"title", "trend", "rsi", "atr", "session", "news", "spread"};
+   for(int i = 0; i < ArraySize(rows); i++)
+      ObjectDelete(0, prefix + rows[i]);
+   if(g_hEmaFast != INVALID_HANDLE) IndicatorRelease(g_hEmaFast);
+   if(g_hEmaSlow != INVALID_HANDLE) IndicatorRelease(g_hEmaSlow);
+   if(g_hRsi != INVALID_HANDLE)     IndicatorRelease(g_hRsi);
+   if(g_hAtr != INVALID_HANDLE)     IndicatorRelease(g_hAtr);
+}
+
+//+------------------------------------------------------------------+
+double UtcHourNow()
+{
+   double h = MathMod((double)TimeCurrent() / 3600.0 + InpServerUtcOffsetHours, 24.0);
+   if(h < 0.0)
+      h += 24.0;
+   return h;
+}
+
+//+------------------------------------------------------------------+
+bool InNewsWindow()
+{
+   datetime now = TimeCurrent();
+   for(int i = 0; i < ArraySize(g_news); i++)
+      if(now >= g_news[i].start && now < g_news[i].end)
+         return true;
+   return false;
+}
+
+//+------------------------------------------------------------------+
+double TrendEma(const int handle, const int period, const double close1)
+{
+   double buf[1];
+   if(CopyBuffer(handle, 0, 0, 1, buf) != 1)
+      return 0.0;
+   double e = buf[0];
+   datetime t0 = iTime(_Symbol, PERIOD_M10, 0);
+   MqlDateTime t0d;
+   TimeToStruct(t0, t0d);
+   if(t0d.min % 30 != 0)
+   {
+      double k = 2.0 / (period + 1.0);
+      e = close1 * k + e * (1.0 - k);
+   }
+   return e;
+}
+
+//+------------------------------------------------------------------+
+void SetLabel(const string name, const string text, const color clr)
+{
+   ObjectSetString(0, "XP_" + name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, "XP_" + name, OBJPROP_COLOR, clr);
+}
+
+//+------------------------------------------------------------------+
+int OnCalculate(const int rates_total, const int prev_calculated,
+                const datetime &time[], const double &open[], const double &high[],
+                const double &low[], const double &close[], const long &tick_volume[],
+                const long &volume[], const int &spread[])
+{
+   datetime t0 = iTime(_Symbol, PERIOD_M10, 0);
+   if(t0 == g_lastBarTime)
+      return rates_total;
+   g_lastBarTime = t0;
+
+   SetLabel("title", "XauPulse  M" + IntegerToString(PeriodSeconds(_Period) / 60),
+            clrGold);
+
+   double c1 = iClose(_Symbol, PERIOD_M10, 1);
+   double emaF = TrendEma(g_hEmaFast, 21, c1);
+   double emaS = TrendEma(g_hEmaSlow, 55, c1);
+   if(emaF > emaS && emaF > 0.0)
+      SetLabel("trend", "Trend: UP   (M30 EMA21>55)", InpColorUp);
+   else if(emaF < emaS && emaS > 0.0)
+      SetLabel("trend", "Trend: DOWN (M30 EMA21<55)", InpColorDn);
+   else
+      SetLabel("trend", "Trend: FLAT", InpColorFlat);
+
+   double rsiBuf[1], atrBuf[1];
+   if(CopyBuffer(g_hRsi, 0, 0, 1, rsiBuf) == 1)
+      SetLabel("rsi", StringFormat("RSI(14) M10: %.1f", rsiBuf[0]), clrSilver);
+   if(CopyBuffer(g_hAtr, 0, 0, 1, atrBuf) == 1)
+      SetLabel("atr", StringFormat("ATR(14) M10: $%.2f", atrBuf[0]), clrSilver);
+
+   double h = UtcHourNow();
+   bool inSess = (InpSessionStartUtc <= h && h < InpSessionEndUtc);
+   SetLabel("session", StringFormat("UTC %.2f  [%d-%d]  %s", h,
+            InpSessionStartUtc, InpSessionEndUtc, inSess ? "IN SESSION" : "idle"),
+            inSess ? InpColorUp : InpColorFlat);
+
+   if(InNewsWindow())
+      SetLabel("news", "NEWS WINDOW ACTIVE", InpColorDn);
+   else
+      SetLabel("news", "news: clear", InpColorFlat);
+
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   SetLabel("spread", StringFormat("spread: %.0f pts", (ask - bid) / _Point),
+            clrSilver);
+
+   return rates_total;
+}
+//+------------------------------------------------------------------+

@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.zip
+*.html
+*.bi5
+*.tmp
+.venv/
+.pytest_cache/
+.mypy_cache/
