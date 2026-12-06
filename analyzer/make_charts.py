@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Render the win-rate charts used in README.md (docs/winrate_bars.png and
 docs/payoff_curve.png). Numbers are hardcoded from the study-month evaluation
-(analyzer/presets.py), the 20-year validation (reports/longterm.md) and the
-payoff sweep (reports/longterm.md appendix).
+(analyzer/presets.py, analyzer/pro.py), the 20-year validations
+(reports/longterm.md, reports/pro_longterm.md) and the payoff sweep
+(reports/longterm.md appendix).
 
 Only needed to regenerate the committed PNGs; requires Pillow (the analysis
 scripts themselves stay stdlib-only).
@@ -35,49 +36,76 @@ def font(size, bold=False):
 
 
 def winrate_bars():
-    # (label, win%, color, note)
-    rows = [
-        ('PRECISION — 1 month (n=23)', 91.3, GREEN),
-        ('EDGE — 1 month (n=39)', 89.7, GREEN),
-        ('Coin-flip baseline — 1 month, same ratio', 86.1, GRAY),
-        ('PRECISION — 20 years (n=9,050)', 83.6, AMBER),
-        ('EDGE — 20 years (n=15,487)', 83.1, AMBER),
-        ('Pullback 07-21 — 20 years (n=22,333)', 81.3, AMBER),
-        ('Coin-flip baseline — 20 years, same ratio', 78.9, GRAY),
+    # (label, win%, pf, color) — month numbers from analyzer/presets.py and
+    # analyzer/pro.py (test window), 20y numbers from reports/longterm.md and
+    # reports/pro_longterm.md
+    month = [
+        ('PRECISION pullback (n=23)', 91.3, 1.46),
+        ('Pro confluence, best win — test (n=33)', 90.9, 1.03),
+        ('EDGE fade_rsi (n=39)', 89.7, 1.38),
+        ('Pro confluence, best PF — test (n=17)', 82.4, 1.46),
     ]
-    W, H = 1280, 600
-    left = 460
-    top = 90
-    bar_h = 46
-    gap = 14
+    years = [
+        ('Pro confluence, best win (n=19,671)', 84.6, 0.75),
+        ('PRECISION pullback (n=9,050)', 83.6, 0.71),
+        ('EDGE fade_rsi (n=15,487)', 83.1, 0.80),
+        ('Pullback 07-21 (n=22,333)', 81.3, 0.75),
+        ('Pro confluence, best PF (n=13,514)', 73.5, 0.77),
+    ]
+    baseline = [('Coin-flip baseline, same ratio', 86.1, 0.93),
+                ('Coin-flip baseline, same ratio', 78.9, 0.65)]
+
+    W, H = 1280, 940
+    left = 480
+    top = 132
+    bar_h = 42
+    gap = 12
     max_val = 100.0
-    plot_w = W - left - 130
+    plot_w = W - left - 260
 
     img = Image.new('RGB', (W, H), BG)
     d = ImageDraw.Draw(img)
-    d.text((40, 28), 'Win rate — study month vs 20-year validation',
+    d.text((40, 26), 'Win rate — study month vs 20-year validation',
            font=font(26, bold=True), fill=INK)
-    d.text((40, 64), 'A high win rate is TP/SL geometry, not skill: still ~80% over 20 years, but PF < 1 (losing).',
+    d.text((40, 62), 'A high win rate is TP/SL geometry, not skill: still ~80% over 20 years, but PF < 1 (losing).',
+           font=font(17), fill=(97, 97, 97))
+    d.text((40, 90), 'XauPulse Pro = 6-indicator confluence (RSI, Stoch, MACD, Bollinger, candle, EMA200) behind the M30 trend gate.',
            font=font(17), fill=(97, 97, 97))
 
-    y = top
-    for label, v, color in rows:
-        d.text((left, y + 12), label, font=font(18), fill=INK, anchor='lm')
-        x0 = left
-        x1 = left + plot_w * v / max_val
-        d.rounded_rectangle([x0, y, x1, y + bar_h], radius=8, fill=color)
-        d.text((x1 + 10, y + bar_h / 2), f'{v:.1f}%', font=font(18, bold=True),
-               fill=color, anchor='lm')
-        y += bar_h + gap
+    def group_header(y, text, color):
+        d.rounded_rectangle([40, y + 4, 52, y + 22], radius=4, fill=color)
+        d.text((62, y + 13), text, font=font(19, bold=True), fill=INK, anchor='lm')
+        return y + 40
 
-    # legend (one row, left-aligned)
-    lx = 40
-    ly = top + len(rows) * (bar_h + gap) + 18
-    for lab, col in (('study month Nov-Dec 2026', GREEN), ('20-year validation (2004-2026)', AMBER),
-                     ('coin-flip baseline', GRAY)):
-        d.rounded_rectangle([lx, ly, lx + 18, ly + 18], radius=4, fill=col)
-        d.text((lx + 26, ly + 9), lab, font=font(15), fill=INK, anchor='lm')
-        lx += 26 + d.textlength(lab, font=font(15)) + 34
+    def bar(y, label, v, pf, color):
+        text_col = (214, 116, 0) if color == AMBER else color
+        d.text((left - 14, y + bar_h / 2), label, font=font(18), fill=INK, anchor='rm')
+        x1 = left + plot_w * v / max_val
+        d.rounded_rectangle([left, y, x1, y + bar_h], radius=8, fill=color)
+        d.text((x1 + 12, y + bar_h / 2), f'{v:.1f}%', font=font(18, bold=True),
+               fill=text_col, anchor='lm')
+        d.text((x1 + 96, y + bar_h / 2), f'PF {pf:.2f}', font=font(17),
+               fill=(97, 97, 97), anchor='lm')
+        return y + bar_h + gap
+
+    y = group_header(top, 'Study month, Nov-Dec 2026 (small samples)', GREEN)
+    for label, v, pf in month:
+        y = bar(y, label, v, pf, GREEN)
+    y = bar(y, baseline[0][0], baseline[0][1], baseline[0][2], GRAY)
+
+    y = group_header(y + 16, '20-year validation, 2004-06 .. 2026-01', AMBER)
+    for label, v, pf in years:
+        y = bar(y, label, v, pf, AMBER)
+    y = bar(y, baseline[1][0], baseline[1][1], baseline[1][2], GRAY)
+
+    d.text((40, y + 22),
+           'Every amber bar is net-negative after costs (PF 0.69-0.80) across ~9k-22k trades; '
+           'the green bars are n=17-39 samples, i.e. noise.',
+           font=font(16), fill=(97, 97, 97))
+    d.text((40, y + 50),
+           'Pro confluence lifts win% a few points above its baseline but stays below PF 1.0 - '
+           'fusing indicators does not beat the payoff math.',
+           font=font(16), fill=(97, 97, 97))
 
     img.save(os.path.join(DOCS, 'winrate_bars.png'))
 
@@ -89,11 +117,12 @@ def payoff_curve():
 
     W, H = 1280, 560
     left = 110
-    top = 80
+    top = 104
     plot_w = W - left - 90
     plot_h = H - top - 120
     ymax = 100.0
     ymin = 40.0
+    dark_amber = (214, 116, 0)
 
     def px(tp):
         return left + plot_w * tp / 2.0
@@ -131,10 +160,15 @@ def payoff_curve():
         d.line([x0, y0, x1, y1], fill=AMBER, width=4)
     for tp, v in actual:
         d.ellipse([px(tp) - 7, py(v) - 7, px(tp) + 7, py(v) + 7], fill=AMBER)
-        d.text((px(tp), py(v) - 18), f'{v:.1f}%', font=font(16, bold=True), fill=AMBER, anchor='mm')
-    d.text((px(1.35), py(actual[4][1]) - 34), 'actual win rate (20 years)', font=font(16), fill=AMBER)
+        dy = 24 if tp == 2.0 else -18
+        d.text((px(tp), py(v) + dy), f'{v:.1f}%', font=font(16, bold=True),
+               fill=dark_amber, anchor='mm')
+    d.text((px(0.95), py(49)), 'actual win rate (20 years)', font=font(16),
+           fill=dark_amber, anchor='mm')
 
-    d.text((40, H - 36), 'Every point on this curve is net-negative (PF 0.69-0.92). A 95% win rate needs a ~1:19 payoff - guaranteed negative expectancy.',
+    d.text((40, H - 56), 'Every point on this curve is net-negative (PF 0.69-0.92). Pro confluence finalists sit on the same floor (PF 0.69-0.79).',
+           font=font(15), fill=(158, 158, 158))
+    d.text((40, H - 32), 'A 95% win rate needs a ~1:19 payoff - guaranteed negative expectancy after spread.',
            font=font(15), fill=(158, 158, 158))
     img.save(os.path.join(DOCS, 'payoff_curve.png'))
 
