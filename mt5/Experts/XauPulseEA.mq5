@@ -11,11 +11,21 @@
 //|        exit   : TP = +0.3*ATR(14), SL = -2.0*ATR(14)              |
 //|        filters: UTC session window, news windows, max spread      |
 //|                                                                   |
+//|      XauPulse Pro (MODE_CONFLUENCE): M30 trend is a hard gate,    |
+//|      then six confirmations are scored (+1 each) and the entry    |
+//|      fires when the score reaches InpMinScore:                    |
+//|        1. RSI below InpRsiBuy and turning up (mirror for short)   |
+//|        2. Stochastic %K(14,3) in the deep zone (< InpStochBuy)    |
+//|        3. MACD(12,26,9) histogram with the trend                  |
+//|        4. Close inside the Bollinger(20,2) value zone (below mid) |
+//|        5. Candle confirmation (close > open for longs)            |
+//|        6. Close vs EMA(200) of M30 closes (long-term alignment)   |
+//|                                                                   |
 //|      Copyright 2026 danielprtg18-glitch. MIT License.             |
 //|      Educational software, not financial advice.                  |
 //+------------------------------------------------------------------+
 #property copyright "2026 danielprtg18-glitch"
-#property version   "1.00"
+#property version   "1.10"
 #property strict
 
 #include <Trade\Trade.mqh>
@@ -25,17 +35,22 @@ enum ENUM_ENTRY_MODE
    MODE_PULLBACK = 0,    // RSI extreme + candle confirmation
    MODE_FADE_RSI,        // RSI extreme, no confirmation
    MODE_FADE_EXTREME,    // big bar against the M30 trend
-   MODE_RSI_CROSS        // RSI crossing back through threshold
+   MODE_RSI_CROSS,       // RSI crossing back through threshold
+   MODE_CONFLUENCE       // XauPulse Pro: multi-indicator confluence
 };
 
 input group "=== XauPulse: entry ==="
-input ENUM_ENTRY_MODE InpMode          = MODE_PULLBACK; // Entry mode
+input ENUM_ENTRY_MODE InpMode          = MODE_CONFLUENCE; // Entry mode
 input int             InpRsiPeriod     = 14;            // RSI period (M10)
 input double          InpRsiBuy         = 45.0;          // RSI threshold (short uses 100-threshold)
 input double          InpFadeThreshPct  = 0.25;          // % bar return for fade_extreme
 input int             InpAtrPeriod      = 14;            // ATR period (M10)
 input double          InpAtrMin         = 1.0;           // ATR band low (USD)
 input double          InpAtrMax         = 100.0;         // ATR band high (USD)
+
+input group "=== XauPulse Pro: confluence ==="
+input int             InpMinScore       = 4;             // Minimum confluence score (1-6)
+input double          InpStochBuy       = 25.0;          // Stochastic deep zone (short uses 100-this)
 
 input group "=== XauPulse: exits ==="
 input double          InpTpMult         = 0.3;           // TP = tp_mult * ATR
@@ -63,9 +78,12 @@ input int             InpDeviationPoints = 100;          // Max slippage in poin
 CTrade  g_trade;
 int     g_hEmaFast = INVALID_HANDLE, g_hEmaSlow = INVALID_HANDLE;
 int     g_hRsi = INVALID_HANDLE, g_hAtr = INVALID_HANDLE;
+int     g_hEma200 = INVALID_HANDLE, g_hMacd = INVALID_HANDLE;
+int     g_hStoch = INVALID_HANDLE, g_hBands = INVALID_HANDLE;
 datetime g_lastBarTime = 0;
 double  g_entryPx = 0.0, g_atrEntry = 0.0;
 int     g_dir = 0;
+int     g_lastScore = 0;
 bool    g_warnedStops = false;
 
 struct NewsWin { datetime start, end; };
@@ -84,6 +102,19 @@ int OnInit()
       Print("XauPulse: failed to create indicator handles");
       return INIT_FAILED;
    }
+   if(InpMode == MODE_CONFLUENCE)
+   {
+      g_hEma200 = iMA(_Symbol, PERIOD_M30, 200, 0, MODE_EMA, PRICE_CLOSE);
+      g_hMacd   = iMACD(_Symbol, PERIOD_M10, 12, 26, 9, PRICE_CLOSE);
+      g_hStoch  = iStochastic(_Symbol, PERIOD_M10, 14, 3, 3, MODE_SMA, STO_LOWHIGH);
+      g_hBands  = iBands(_Symbol, PERIOD_M10, 20, 0, 2.0, PRICE_CLOSE);
+      if(g_hEma200 == INVALID_HANDLE || g_hMacd == INVALID_HANDLE ||
+         g_hStoch == INVALID_HANDLE || g_hBands == INVALID_HANDLE)
+      {
+         Print("XauPulse: failed to create confluence indicator handles");
+         return INIT_FAILED;
+      }
+   }
    g_trade.SetExpertMagicNumber(InpMagic);
    g_trade.SetDeviationInPoints(InpDeviationPoints);
    ParseNewsWindows();
@@ -100,6 +131,10 @@ void OnDeinit(const int reason)
    if(g_hEmaSlow != INVALID_HANDLE) IndicatorRelease(g_hEmaSlow);
    if(g_hRsi != INVALID_HANDLE)     IndicatorRelease(g_hRsi);
    if(g_hAtr != INVALID_HANDLE)     IndicatorRelease(g_hAtr);
+   if(g_hEma200 != INVALID_HANDLE)  IndicatorRelease(g_hEma200);
+   if(g_hMacd != INVALID_HANDLE)    IndicatorRelease(g_hMacd);
+   if(g_hStoch != INVALID_HANDLE)   IndicatorRelease(g_hStoch);
+   if(g_hBands != INVALID_HANDLE)   IndicatorRelease(g_hBands);
 }
 
 //+------------------------------------------------------------------+
@@ -214,6 +249,61 @@ int EntryDirection(const double rsiNow, const double rsiPrev, const double atrNo
 }
 
 //+------------------------------------------------------------------+
+// Mirror of _confluence_direction() in analyzer/backtest.py. The M30
+// trend is a hard gate; six confirmations score +1 each; entry fires at
+// InpMinScore. All buffers are the just-closed M10 bar (shift 0).
+int ConfluenceDirection(const bool up, const bool dn, const double rsiNow,
+                        const double rsiPrev, const double c1, const double o1)
+{
+   if(!up && !dn)
+      return 0;
+   bool   longSide = up;
+   double rb = InpRsiBuy, sb = InpStochBuy;
+   int    score = 0;
+
+   // 1: RSI in the pullback zone and turning back toward the trend
+   if(longSide && rsiNow < rb && rsiNow > rsiPrev)       score++;
+   else if(!longSide && rsiNow > 100.0 - rb && rsiNow < rsiPrev) score++;
+
+   double stochBuf[1];
+   if(CopyBuffer(g_hStoch, MAIN_LINE, 0, 1, stochBuf) != 1)
+      return 0;
+   double macdBuf[1];
+   if(CopyBuffer(g_hMacd, 1, 0, 1, macdBuf) != 1)   // buffer 1 = histogram
+      return 0;
+   double bbBuf[1];
+   if(CopyBuffer(g_hBands, BASE_LINE, 0, 1, bbBuf) != 1)
+      return 0;
+   double ema200 = TrendEma(g_hEma200, 200, c1);
+   if(ema200 <= 0.0)
+      return 0;
+
+   // 2: stochastic deep zone
+   if(longSide && stochBuf[0] < sb)                     score++;
+   else if(!longSide && stochBuf[0] > 100.0 - sb)       score++;
+   // 3: MACD histogram with the trend
+   if(longSide && macdBuf[0] > 0.0)                     score++;
+   else if(!longSide && macdBuf[0] < 0.0)               score++;
+   // 4: price pulled back into the Bollinger value zone
+   if(longSide && c1 < bbBuf[0])                        score++;
+   else if(!longSide && c1 > bbBuf[0])                  score++;
+   // 5: candle confirmation
+   if(longSide && c1 > o1)                              score++;
+   else if(!longSide && c1 < o1)                        score++;
+   // 6: long-term alignment (M30 EMA200)
+   if(longSide && c1 > ema200)                          score++;
+   else if(!longSide && c1 < ema200)                    score++;
+
+   if(score >= InpMinScore)
+   {
+      g_lastScore = score;
+      return longSide ? 1 : -1;
+   }
+   g_lastScore = score;
+   return 0;
+}
+
+//+------------------------------------------------------------------+
 bool PositionOpenByMagic()
 {
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -321,7 +411,23 @@ void OnTick()
    if(emaF <= 0.0 || emaS <= 0.0)
       return;
 
-   int d = EntryDirection(rsiBuf[0], rsiBuf[1], atrBuf[0], emaF, emaS, retPct, o1, c1);
+   int d;
+   if(InpMode == MODE_CONFLUENCE)
+   {
+      // same hard gates as EntryDirection(), then the confluence scorer
+      if(atrBuf[0] <= 0.0 || !(InpAtrMin <= atrBuf[0] && atrBuf[0] <= InpAtrMax))
+         return;
+      double hour = UtcHourNow();
+      if(!(InpSessionStartUtc <= hour && hour < InpSessionEndUtc))
+         return;
+      if(InUseNewsFilter && InNewsWindow())
+         return;
+      bool up = emaF > emaS;
+      bool dn = emaF < emaS;
+      d = ConfluenceDirection(up, dn, rsiBuf[0], rsiBuf[1], c1, o1);
+   }
+   else
+      d = EntryDirection(rsiBuf[0], rsiBuf[1], atrBuf[0], emaF, emaS, retPct, o1, c1);
    if(d == 0)
       return;
 
@@ -355,7 +461,8 @@ void OnTick()
       g_atrEntry  = atr;
       Print("XauPulse ", (d > 0 ? "LONG" : "SHORT"), " entry=", entry,
             " tp=", tp, " sl=", sl, " lots=", lots, " atr=", atr,
-            " rsi=", rsiBuf[0]);
+            " rsi=", rsiBuf[0],
+            (InpMode == MODE_CONFLUENCE ? StringFormat(" score=%d", g_lastScore) : ""));
    }
 }
 //+------------------------------------------------------------------+

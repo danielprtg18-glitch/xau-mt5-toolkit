@@ -9,6 +9,9 @@ Strategy (mirrors mt5/Experts/XauPulseEA.mq5):
     fade_extreme - M10 bar |return| > FADE_THRESH% against the M30 trend -> fade it
     fade_rsi     - RSI extreme against the M30 trend, no candle confirmation
     rsi_cross    - RSI crossing back up through RSI_BUY (long) / down through 100-RSI_BUY (short)
+    confluence   - XauPulse Pro: M30 trend gate + score of 6 confirmations (RSI turn,
+                   Stochastic zone, MACD histogram, Bollinger value zone, candle,
+                   EMA200/M30) >= min_score
   Filters      : UTC session hours, ATR(14) band, optional news-window avoidance
   Exit         : TP = tp_mult * ATR, SL = sl_mult * ATR, optional break-even move
   Costs        : full spread charged per trade, conservative intrabar fill (SL first)
@@ -121,6 +124,90 @@ def compute_indicators(bars):
     return rsi, atr, ema_fast, ema_slow, rets
 
 
+PRO_WARMUP = 800  # M10 bars before EMA(200)/M30 settles
+
+
+def sma_series(vals, period):
+    out, acc = [], 0.0
+    for i, v in enumerate(vals):
+        acc += v
+        if i >= period:
+            acc -= vals[i - period]
+        out.append(acc / period if i >= period - 1 else None)
+    return out
+
+
+def stdev_series(vals, period):
+    out = []
+    for i in range(len(vals)):
+        if i < period - 1:
+            out.append(None)
+            continue
+        w = vals[i - period + 1:i + 1]
+        m = sum(w) / period
+        out.append(math.sqrt(sum((x - m) ** 2 for x in w) / period))
+    return out
+
+
+def macd_series(closes, fast=12, slow=26, signal=9):
+    ef, es = ema_series(closes, fast), ema_series(closes, slow)
+    line = [f - s for f, s in zip(ef, es)]
+    sig = ema_series(line, signal)
+    return line, sig, [l - s for l, s in zip(line, sig)]
+
+
+def stochastic_series(bars, period=14, smooth=3):
+    """%K = (C-LL)/(HH-LL)*100 over `period`, %D = SMA(`smooth`) of %K."""
+    k_out = [None] * len(bars)
+    lows = [b['l'] for b in bars]
+    highs = [b['h'] for b in bars]
+    for i in range(len(bars)):
+        if i < period - 1:
+            continue
+        ll = min(lows[i - period + 1:i + 1])
+        hh = max(highs[i - period + 1:i + 1])
+        k_out[i] = 50.0 if hh == ll else 100.0 * (bars[i]['c'] - ll) / (hh - ll)
+    d_out = [None] * len(bars)
+    acc = []
+    for i, k in enumerate(k_out):
+        if k is None:
+            continue
+        acc.append(k)
+        if len(acc) >= smooth:
+            d_out[i] = sum(acc[-smooth:]) / smooth
+    return k_out, d_out
+
+
+def bollinger_series(closes, period=20, mult=2.0):
+    mid = sma_series(closes, period)
+    sd = stdev_series(closes, period)
+    up = [m + mult * s if m is not None and s is not None else None for m, s in zip(mid, sd)]
+    lo = [m - mult * s if m is not None and s is not None else None for m, s in zip(mid, sd)]
+    return lo, mid, up
+
+
+def compute_indicators_pro(bars):
+    """Extra confluence indicators. Values are None until PRO_WARMUP so entries
+    only happen once EMA(200)/M30 and the bands have settled."""
+    closes = [b['c'] for b in bars]
+    rsi, atr = rsi_series(closes, 14), atr_series(bars, 14)
+    ema_f, ema_s = m30_ema(bars, 21), m30_ema(bars, 55)
+    ema_200 = m30_ema(bars, 200)
+    macd_l, macd_s, macd_h = macd_series(closes)
+    stoch_k, stoch_d = stochastic_series(bars)
+    bb_l, bb_m, bb_u = bollinger_series(closes)
+    rets = [0.0] + [math.log(closes[i] / closes[i - 1]) * 100.0 for i in range(1, len(closes))]
+    pro = {
+        'rsi': rsi, 'atr': atr, 'ema_f': ema_f, 'ema_s': ema_s, 'ema_200': ema_200,
+        'macd_l': macd_l, 'macd_s': macd_s, 'macd_h': macd_h,
+        'stoch_k': stoch_k, 'stoch_d': stoch_d,
+        'bb_l': bb_l, 'bb_m': bb_m, 'bb_u': bb_u, 'rets': rets,
+    }
+    for key, series in pro.items():
+        pro[key] = [v if i >= PRO_WARMUP else None for i, v in enumerate(series)]
+    return pro
+
+
 def in_event_window(dt):
     d = dt.date().isoformat()
     for h0, h1 in EVENT_WINDOWS.get(d, []):
@@ -129,7 +216,7 @@ def in_event_window(dt):
     return False
 
 
-def entry_direction(cfg, i, bars, inds):
+def entry_direction(cfg, i, bars, inds, pro=None):
     """Return +1/-1/0 signal at bar i."""
     rsi, atr, ema_f, ema_s, rets = inds
     b = bars[i]
@@ -148,6 +235,9 @@ def entry_direction(cfg, i, bars, inds):
     rb = cfg['rsi_buy']
     mode = cfg['mode']
     d = 0
+    if mode == 'confluence':
+        d = _confluence_direction(cfg, i, bars, pro, up, dn)
+        return d
     if mode == 'pullback':
         if up and r < rb and b['c'] > b['o']:
             d = 1
@@ -170,6 +260,59 @@ def entry_direction(cfg, i, bars, inds):
         elif dn and rp is not None and rp > 100.0 - rb >= r:
             d = -1
     return d
+
+
+def _confluence_direction(cfg, i, bars, pro, up, dn):
+    """Multi-indicator confluence scorer (XauPulse Pro). M30 trend is a hard
+    gate; each of the six confirmation signals adds +1; entry when the score
+    reaches cfg['min_score']. Mirrors mt5/Experts/XauPulseEA.mq5 MODE_CONFLUENCE."""
+    if pro is None:
+        return 0
+    b = bars[i]
+    rb = cfg['rsi_buy']
+    sb = cfg.get('stoch_buy', 25.0)
+    r, rp = pro['rsi'][i], pro['rsi'][i - 1] if i > 0 else None
+    if r is None or rp is None or pro['ema_200'][i] is None:
+        return 0
+    if not (up or dn):
+        return 0
+    long = up
+    score = 0
+    # 1: momentum turning from oversold (long) / overbought (short)
+    if long:
+        if r < rb and r > rp:
+            score += 1
+    else:
+        if r > 100.0 - rb and r < rp:
+            score += 1
+    # 2: stochastic deep zone
+    if long and pro['stoch_k'][i] < sb:
+        score += 1
+    elif not long and pro['stoch_k'][i] > 100.0 - sb:
+        score += 1
+    # 3: MACD histogram with the trend
+    if long and pro['macd_h'][i] > 0:
+        score += 1
+    elif not long and pro['macd_h'][i] < 0:
+        score += 1
+    # 4: price pulled back into value zone (below BB mid for longs)
+    if long and b['c'] < pro['bb_m'][i]:
+        score += 1
+    elif not long and b['c'] > pro['bb_m'][i]:
+        score += 1
+    # 5: candle confirmation
+    if long and b['c'] > b['o']:
+        score += 1
+    elif not long and b['c'] < b['o']:
+        score += 1
+    # 6: long-term trend alignment (M30 EMA200)
+    if long and b['c'] > pro['ema_200'][i]:
+        score += 1
+    elif not long and b['c'] < pro['ema_200'][i]:
+        score += 1
+    if score >= cfg['min_score']:
+        return 1 if long else -1
+    return 0
 
 
 def _exit_scan(bars5, j_start, d, entry, tp, sl, a, cfg):
@@ -195,20 +338,24 @@ def _exit_scan(bars5, j_start, d, entry, tp, sl, a, cfg):
     return None, None, None
 
 
-def run_backtest(bars, cfg, inds=None, bars5=None, m5idx=None, start_idx=0, end_idx=None):
+def run_backtest(bars, cfg, inds=None, bars5=None, m5idx=None, start_idx=0, end_idx=None,
+                 inds_pro=None):
     """bars: M10 series. bars5/m5idx: 5-min series + label->index map covering the same
     period; when given, exits are resolved at 5-min granularity via time-based mapping
-    (robust to intraday 5m gaps; much fairer for small TPs)."""
+    (robust to intraday 5m gaps; much fairer for small TPs).
+    inds_pro: optional confluence indicator pack from compute_indicators_pro()."""
     inds = inds if inds is not None else compute_indicators(bars)
+    if cfg['mode'] == 'confluence' and inds_pro is None:
+        inds_pro = compute_indicators_pro(bars)
     rsi, atr, ema_f, ema_s, rets = inds
     end = len(bars) if end_idx is None else end_idx
-    warmup = 220
+    warmup = PRO_WARMUP if cfg['mode'] == 'confluence' else 220
     labels = [b['dt'] for b in bars]
     m5_labels = sorted(m5idx.keys()) if bars5 is not None else None
     trades = []
     i = max(start_idx, warmup)
     while i < end:
-        d = entry_direction(cfg, i, bars, inds)
+        d = entry_direction(cfg, i, bars, inds, inds_pro)
         if d == 0:
             i += 1
             continue
@@ -301,8 +448,11 @@ def fmt_stats(s):
 
 
 def cfg_desc(cfg):
-    return (f"{cfg['mode']} tp={cfg['tp_mult']} sl={cfg['sl_mult']} be={cfg['be_mult']} "
-            f"rsi={cfg['rsi_buy']} sess={cfg['session_start']}-{cfg['session_end']}")
+    s = (f"{cfg['mode']} tp={cfg['tp_mult']} sl={cfg['sl_mult']} be={cfg['be_mult']} "
+         f"rsi={cfg['rsi_buy']} sess={cfg['session_start']}-{cfg['session_end']}")
+    if cfg['mode'] == 'confluence':
+        s += f" score>={cfg['min_score']} stoch={cfg.get('stoch_buy', 25.0)}"
+    return s
 
 
 def sweep(bars, inds, train_end, bars5=None, m5idx=None):

@@ -37,6 +37,9 @@ Entry (pullback mode) at the close of an M10 bar `i`, all conditions:
 6. `1.0 <= ATR(14) <= 100.0` (volatility band; mostly a sanity guard)
 7. No position already open (one position at a time, magic-number scoped)
 
+Confluence mode (`MODE_CONFLUENCE`): conditions 4–7 apply as gates, then the
+six-signal score of §3 must reach `InpMinScore` — see "XauPulse Pro" below.
+
 Exit:
 - `TP = entry + 0.3 × ATR(14)` (long; mirrored for short)
 - `SL = entry − 2.5 × ATR(14)` (PRECISION; 2.0 for EDGE)
@@ -95,6 +98,40 @@ consequence of the wide SL, not skill. This is the primary lesson of the
 20-year dataset and it is applied in the repository: the presets remain
 available for research, but README and reports state plainly that they have no
 demonstrated edge.
+
+### XauPulse Pro — confluence mode (`MODE_CONFLUENCE`, EA default)
+
+The multi-indicator "fusion" mode. The M30 EMA(21/55) trend remains a **hard
+gate**; then six confirmations on the just-closed M10 bar score +1 each and
+the entry fires at `InpMinScore` (default 4):
+
+1. RSI(14) in the pullback zone (< `rsi_buy`) **and turning back** toward the
+   trend (mirror for shorts)
+2. Stochastic %K(14,3) in the deep zone (< `stoch_buy`, default 25)
+3. MACD(12,26,9) histogram aligned with the trend
+4. Close inside the Bollinger(20,2) value zone (below the mid-band for longs)
+5. Candle confirmation (close > open for longs)
+6. Close aligned with the EMA(200) of M30 closes (long-term bias)
+
+The backtest also warms up 800 M10 bars before confluence entries so the
+M30 EMA(200) is settled.
+
+**One-month sweep (486 configs, train 5–19 Nov / test 20 Nov – 4 Dec).**
+213 configs pass train n ≥ 12 and PF ≥ 1.0. Best out-of-sample:
+
+| Config | Test n | Test win% | Test PF | Train win% | Train PF |
+|---|---|---|---|---|---|
+| tp=0.5 sl=2.0 rsi=50 score≥4 stoch=30 sess 8–13 | 17 | 82.4 | 1.46 | 91.7 | 2.73 |
+| tp=0.3 sl=2.5 rsi=45 score≥4 stoch=30 sess 8–17 | 33 | 90.9 | 1.03 | 93.3 | 1.55 |
+
+**20-year verdict (7 finalists, `reports/pro_longterm.md`).** PF **0.69–0.79**
+vs random baselines 0.67–0.76 — every finalist net-negative in every full
+year; win rates 73.5–85.9% sit at the SL/(TP+SL) floor. The best-win
+finalist (84.6% over 20y) loses −$324k on a $336k max drawdown. Confluence
+trades less often and lifts win% a few points above baseline, but the lift
+is worth less than the $0.30 spread. **Fusing six indicators cannot create
+edge where the payoff ratio is negative** — this is the second major lesson
+of the 20-year dataset, after the pullback family's failure in §3.
 
 ### What does NOT work (tested and rejected)
 

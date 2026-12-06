@@ -11,9 +11,10 @@ and validated against a **20-year broker spot feed (2004-06 .. 2026-01)** from K
 | `analyzer/presets.py` | Reproducible evaluation of the two shipped presets + trade-list export |
 | `analyzer/longterm.py` | 20-year validation on the Kaggle spot feed (yearly breakdown + random baselines) |
 | `analyzer/payoff_curve.py` | Diagnostic TP/SL-ratio sweep over the 20-year window |
+| `analyzer/pro.py` | XauPulse Pro (confluence) sweep + 20-year validation of the finalists |
 | `analyzer/test_engine.py` | Regression test of the exit engine against random-walk theory |
-| `mt5/Experts/XauPulseEA.mq5` | The EA — mirrors the backtest logic exactly |
-| `mt5/Indicators/XauPulsePanel.mq5` | On-chart panel: trend, RSI, ATR, session & news status |
+| `mt5/Experts/XauPulseEA.mq5` | The EA — mirrors the backtest logic exactly (5 modes incl. confluence) |
+| `mt5/Indicators/XauPulsePanel.mq5` | On-chart panel: trend, RSI, ATR, session, news, confluence score |
 | `downloader/` | Data pipeline (Yahoo Finance GC=F, MT5 export, Kaggle 20y spot conversion) |
 | `.github/workflows/update-data.yml` | Daily automatic data refresh (commits new CSV back to the repo) |
 | `data/` | GC=F futures: `gcf_m5/m10/m15.csv` (UTC); Kaggle spot: `xauusd_m5/m10/m15_20y.csv.gz` |
@@ -48,6 +49,43 @@ bucket — see git history for the fix):
 > optimizes profit factor first; win rate is a by-product of the payoff ratio,
 > not a goal. Treat this repo as a research rig, not a money printer.
 
+## XauPulse Pro — multi-indicator confluence
+
+The "fuse several indicators into one tool" request, implemented as
+`MODE_CONFLUENCE` in the EA and `confluence` in the backtester. The M30
+EMA(21/55) trend is a **hard gate**; six confirmations are then scored +1
+each and the entry fires when the score reaches `min_score`:
+
+1. RSI(14) in the pullback zone **and turning back** toward the trend
+2. Stochastic %K(14,3) in the deep zone (`< stoch_buy` for longs)
+3. MACD(12,26,9) histogram aligned with the trend
+4. Close inside the Bollinger(20,2) value zone (below the mid-band for longs)
+5. Candle confirmation (close > open for longs)
+6. Close aligned with the EMA(200) of M30 closes (long-term bias)
+
+**One-month study (5 Nov – 5 Dec 2026), train/test split at 20 Nov.** 486
+configurations swept (min_score 3–5, RSI 40–50, stoch 20–30, TP 0.3–0.5×ATR,
+SL 2.0–3.0×ATR, sessions 8–13 / 13–17 / 8–17). 213 pass train PF ≥ 1.0; the
+best out-of-sample results:
+
+| Config | Test n | Test win% | Test PF | Train win% | Train PF |
+|---|---|---|---|---|---|
+| tp=0.5 sl=2.0 rsi=50 score≥4 stoch=30 sess 8–13 | 17 | 82.4 | **1.46** | 91.7 | 2.73 |
+| tp=0.3 sl=2.5 rsi=45 score≥4 stoch=30 sess 8–17 | 33 | **90.9** | 1.03 | 93.3 | 1.55 |
+
+The top-7 finalists were then run over the **full 20-year spot feed**.
+Every one is net-negative: PF **0.69–0.79** (random baselines 0.67–0.76),
+negative every single year. The highest-win finalist (84.6% over 20y,
+tp=0.3/sl=2.5 score≥4) still loses −$324k on a $336k max drawdown. The
+confluence gate does exactly what it was built to do — it trades less often
+and lifts win% a few points above the baseline — but the improvement is
+smaller than the $0.30 spread. Full tables: `reports/pro_longterm.md`.
+
+**Conclusion:** fusing six indicators cannot manufacture edge where the
+underlying payoff ratio is negative. The Pro mode is shipped because it is
+the best expression of the fusion idea and its behavior is fully
+characterized; it is not profitable, and it is not claimed to be.
+
 ## Win-rate visualization
 
 Win rate across every tested configuration, month vs 20 years, with the
@@ -73,6 +111,8 @@ python analyzer/presets.py          # preset evaluation + trade lists
 python analyzer/test_engine.py      # engine sanity check
 python analyzer/longterm.py         # 20-year validation (needs data/xauusd_m10_20y.csv.gz)
 python analyzer/payoff_curve.py     # TP/SL-ratio diagnostic over 20 years
+python analyzer/pro.py              # XauPulse Pro sweep (1-month study data)
+python analyzer/pro.py --longterm   # Pro finalists on 20 years (needs the 20y data)
 ```
 
 ## Quick start (MT5)
@@ -85,9 +125,11 @@ python analyzer/payoff_curve.py     # TP/SL-ratio diagnostic over 20 years
    (most brokers: server = UTC+2/+3 in winter/summer). The panel indicator
    shows the live UTC session status so you can verify the offset.
 
-Defaults ship as the PRECISION preset. Inputs (`RsiBuy`, `TpMult`, `SlMult`,
-`SessionStartUtc`, …) are all exposed — see `docs/STRATEGY.md` for what was
-actually tested. Use it on a demo account first.
+Defaults ship as **XauPulse Pro** (`MODE_CONFLUENCE`, min score 4) — see the
+section above and `docs/STRATEGY.md` for what was actually tested. All inputs
+(`InpMode`, `InpMinScore`, `InpRsiBuy`, `InpStochBuy`, `TpMult`, `SlMult`,
+`SessionStartUtc`, …) are exposed; the panel indicator shows the live
+confluence score. Use it on a demo account first.
 
 ## Data notes
 
