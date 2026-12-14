@@ -122,6 +122,14 @@ python analyzer/pro.py              # XauPulse Pro sweep (1-month study data)
 python analyzer/pro.py --longterm   # Pro finalists on 20 years (needs the 20y data)
 ```
 
+## Experimental M5 manual signals (v2.0)
+
+Install [XauPulseM5Signals.mq5](mt5/Indicators/XauPulseM5Signals.mq5) into MQL5/Indicators, compile with MetaEditor F7 and attach to an XAUUSD M5 chart. No Expert Advisor or Algo Trading is required.
+
+Six mandatory gates: closed M15/M30 EMA trend and slope alignment, M5 EMA20 pullback, previous candle range breakout, candle quality, RSI/MACD/EMA momentum, UTC session and ATR. All six must pass. The score is not a probability. Reference entry is next bar open, TP 1.5 ATR and SL 1 ATR; these are illustrative levels, not executable quotes. Spread is displayed, not filtered; news is not automatically filtered. Set server UTC offset manually; historical DST may differ. M10 components remain unchanged.
+
+Audit: `node analyzer/m5_direction_audit.js data/gcf_m5.csv`. See [M5 directional audit](reports/m5_direction_audit.md). Experimental only; neither consistent directional improvement nor profitability has been established. MT5 compilation and long-term spot validation remain outstanding.
+
 ## Quick start (MT5)
 
 1. Copy `mt5/Experts/XauPulseEA.mq5` to `<MT5 data folder>/MQL5/Experts/` and
